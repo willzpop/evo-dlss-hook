@@ -84,6 +84,33 @@ sides. Merging the three DLSS passes into one would not help. DLSS and NR cost
 scales with pixels, and EVO already draws the scene for all three screens in one
 pass (view instancing).
 
+EVO renders all three screens at one resolution (its own DLSS mode), so the
+hook cannot give the sides a lower render resolution than the centre. To trade
+quality for frame rate on all screens, lower EVO's DLSS mode (DLAA -> Quality ->
+Balanced -> Performance).
+
+### Side-screen variable rate shading (experimental, off by default)
+
+`[vrs] Enable=1` shades the side thirds of EVO's 3-screen render target
+coarsely (D3D12 VRS tier 2 shading-rate image, `SideRate=2x2` .. `4x4`). The
+hook tracks render-target views and binds the image whenever EVO binds a
+render target three 16:9 screens wide. Passes that write only 8/10-bit targets
+(final image, HUD) are left alone unless `LdrPasses=1`. Ctrl+Shift+V toggles it
+live once installed (it installs only if Enable=1 at start-up).
+
+Measured at Spa in the pit box at DLAA (L centre, NR centre-only): 31.8 fps
+off, 36.3 fps at 2x2, 38.0 fps at 4x4. But it causes bad ghosting on the
+sides: foliage and fences leave faded copies in the sky, because DLSS
+accumulates the coarse, blocky shading over time. That's why it's off.
+
+### Neural Rendering before upscaling?
+
+No. EVO runs DLSS NR after Super Resolution, on the upscaled, tone-mapped
+8-bit image (Color at output size, Depth/MVec at render size), which is the
+order NVIDIA designed it for. SR's input is the HDR scene colour before
+tone mapping. Running NR there would feed it an image type it is not made for,
+and SR would then upscale NR's frame-to-frame output and tone-map it again.
+
 ## Build
 
 Needs Visual Studio Build Tools with the C++ workload (MSVC, ml64, Windows SDK).
