@@ -61,6 +61,12 @@ does not remove it because the game does not ship a file with that name.
   one mode. Write them like `Ctrl+Shift+N`, `Alt+F9`, `F10` or `Ctrl+Num1`.
   The log's `[config]` line shows what was read; a key it can't read is logged
   as a WARNING and keeps its default. Old `HotkeyVK=` settings still work.
+- After each switch a small text ("NR: centre only" / "NR: full" / "NR: off",
+  and "Side-screen VRS: on/off" for the VRS key) shows near the top of the
+  centre screen for `OsdSeconds=` (default 2; 0 = no text). It is a separate
+  click-through window that never takes focus; it is only created on the first
+  switch and costs nothing while hidden. It needs EVO in borderless mode (an
+  exclusive-fullscreen game would cover it).
 - `evo_dlss.ini` is re-read every second. A preset change applies the next time
   EVO creates DLSS (change the DLSS mode in the video settings, or restart).
 - Log: `<EVO>\evo-dlss\evo_dlss.log` (previous run: `evo_dlss.prev.log`).

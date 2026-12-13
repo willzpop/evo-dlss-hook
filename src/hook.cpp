@@ -33,6 +33,7 @@
 #include <wctype.h>
 #include <math.h>
 #include "hotkey_text.h"
+#include "osd.h"
 
 // ---------------------------------------------------------------------------
 // Minimal NGX declarations. NVSDK_NGX_Parameter must keep the exact
@@ -151,6 +152,7 @@ struct Config
     unsigned outputState;
     HotkeyDef hkCycle;      // cycles Mode 1 -> 0 -> 2 -> 1
     HotkeyDef hkMode[3];    // jump straight to Mode 0 / 1 / 2 (vk 0 = none)
+    double osdSeconds;      // on-screen mode text after a shortcut switch (0 = none)
     int logEvaluates;
     double statsSeconds;
     // [vrs]
@@ -390,6 +392,7 @@ static void LoadConfig()
         c.hkMode[1] = IniHotkey(L"centre", L"HotkeyCentre", L"");
         c.hkMode[2] = IniHotkey(L"centre", L"HotkeyOff", L"");
     }
+    c.osdSeconds = IniDouble(L"centre", L"OsdSeconds", 2.0);
     c.logEvaluates = (int)IniLong(L"centre", L"LogEvaluates", 30);
     c.statsSeconds = IniDouble(L"centre", L"StatsSeconds", 5.0);
 
@@ -434,7 +437,8 @@ static void LogConfig(const char *why)
         HotkeyName(g_cfg.hkMode[0], full, sizeof(full));
         HotkeyName(g_cfg.hkMode[1], centre, sizeof(centre));
         HotkeyName(g_cfg.hkMode[2], off, sizeof(off));
-        Log("[config] %s: NR shortcuts: cycle %s, centre-only %s, full NR %s, NR off %s", why, cyc, centre, full, off);
+        Log("[config] %s: NR shortcuts: cycle %s, centre-only %s, full NR %s, NR off %s; on-screen text %.1f s", why, cyc, centre,
+            full, off, g_cfg.osdSeconds);
         if (g_hotkeyProblems[0])
             Log("WARNING: couldn't read these shortcuts, kept the defaults:%s (write them like Ctrl+Shift+N, Alt+F9, F10, Num1)", g_hotkeyProblems);
     }
@@ -982,6 +986,25 @@ static bool ForegroundIsUs()
     return pid == GetCurrentProcessId();
 }
 
+static const wchar_t *ModeOsdText(int m)
+{
+    switch (m)
+    {
+    case 0: return L"NR: full";
+    case 1: return L"NR: centre only";
+    case 2: return L"NR: off";
+    default: return L"NR: ?";
+    }
+}
+
+// Shows the mode text on the centre screen (the game window is in front: hotkeys only fire then).
+static void ShowOsd(const wchar_t *text)
+{
+    if (g_cfg.osdSeconds <= 0.0)
+        return;
+    osd::OsdShow(text, GetForegroundWindow(), (UINT)(g_cfg.osdSeconds * 1000.0));
+}
+
 static void PollRuntime()
 {
     ReloadConfigIfChanged();
@@ -991,12 +1014,14 @@ static void PollRuntime()
         int next = m == 1 ? 0 : (m == 0 ? 2 : 1);
         g_mode = next;
         Log("[hotkey] mode %d -> %d: %s", m, next, ModeName(next));
+        ShowOsd(ModeOsdText(next));
     }
     for (int i = 0; i < 3; ++i)
         if (HotkeyPressed(g_cfg.hkMode[i], g_modeKeyWasDown[i]) && ForegroundIsUs() && g_mode != i)
         {
             Log("[hotkey] mode %d -> %d: %s", (int)g_mode, i, ModeName(i));
             g_mode = i;
+            ShowOsd(ModeOsdText(i));
         }
 }
 
@@ -2317,6 +2342,7 @@ static void VrsTick(double nowMs)
         {
             g_vrsOn = g_vrsOn ? 0 : 1;
             Log("[hotkey] side-screen VRS %s", g_vrsOn ? "ON" : "OFF");
+            ShowOsd(g_vrsOn ? L"Side-screen VRS: on" : L"Side-screen VRS: off");
         }
         g_vrsHotWasDown = down;
     }
