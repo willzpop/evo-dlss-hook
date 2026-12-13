@@ -1,0 +1,93 @@
+# evo-dlss-hook
+
+A `version.dll` for Assetto Corsa EVO that:
+
+1. **Forces the DLSS Super Resolution preset** on every quality mode, DLAA
+   included, each time EVO creates DLSS. In triple-screen mode EVO runs one DLSS
+   per screen, and each screen can get its own preset: by default **L on the
+   centre screen, K on the side screens**. On a 5070 Ti at DLAA, L costs about
+   3.3 ms more per screen than K (pit box, all-L 26.9 fps vs all-K 36.3 fps with
+   centre-only NR). So the expensive model only runs where you look.
+2. **Runs DLSS 5 Neural Rendering on the centre screen only** of the triple
+   setup. The side screens get the plain image. This is the same idea as the AC
+   `dlssnr-centre` proxy (`..\dlssnr-centre-proxy`), whose NR logic is ported
+   here.
+
+NVIDIA's files are not touched or replaced. EVO ships the newest DLSS DLLs
+(SR, frame generation and NR all at 310.9.16 with Streamline 2.14.16; checked
+2026-12-13). Nothing newer had been released by then.
+
+## How it works
+
+EVO imports `VERSION.dll`, so Windows loads this file from the EVO folder at
+start-up. It forwards every version.dll function to `System32\version.dll`, and
+watches DLL loads (`LdrRegisterDllNotification`). When the NGX core (in the
+NVIDIA driver) loads `nvngx_dlss.dll` / `nvngx_dlssnr.dll`, the hook points a
+few of their exports (the export table entry, through a jump page next to the
+module) at its own code. That code always ends by **jumping** to NVIDIA's
+original function, so NVIDIA's DLL still sees the NGX core as its caller
+(`nvngx_dlssnr.dll` refuses other callers). Signature checks are unaffected:
+the signed files load exactly as before and are only changed in memory.
+
+| NVIDIA export | What the hook does first |
+|---|---|
+| `nvngx_dlss.dll` `D3D12_CreateFeature` | Sets `DLSS.Hint.Render.Preset.{DLAA,Quality,Balanced,Performance,UltraPerformance,UltraQuality}` to `Preset` (centre) or `SidePreset` (sides) and logs what EVO asked for. A create can't see its screen, so the hook goes by the create order inside a batch. EVO creates the three screens back to back (left, centre, right), just before each one's first evaluate |
+| `nvngx_dlss.dll` `D3D12_EvaluateFeature` / `ReleaseFeature` | Ties each new DLSS feature to its create and reports DLSS SR fps as `[sr-stats]`, even with NR off. When the output is one wide texture, it checks the screen from `DLSS.Output.Subrect.Base.X` and learns the order if it was wrong. In-car EVO gives each screen its own 2560×1440 output, so the log shows `single-screen view` there and the order isn't checked |
+| `nvngx_dlssnr.dll` `D3D12_EvaluateFeature` | One wide triple image: copies the side thirds Color→Output and runs NR only on the centre third (DLSSNR subrect parameters). One call per screen: centre forwarded, sides copied |
+| `nvngx_dlssnr.dll` `Init_Ext` / `CreateFeature` / `ReleaseFeature` | Logging and resetting the screen detection |
+
+If the NVIDIA app's DLSS override makes the NGX core load DLSS from
+`C:\ProgramData\NVIDIA\NGX\models\dlss\...` instead of the EVO folder, that copy
+is hooked too.
+
+## Install (EVO closed)
+
+1. Copy `build\version.dll` to the EVO folder
+   (`...\steamapps\common\Assetto Corsa EVO\version.dll`).
+2. Copy `evo_dlss.ini` to `...\Assetto Corsa EVO\evo-dlss\evo_dlss.ini`.
+   (If it is missing the hook creates the folder and uses the defaults: preset
+   L, centre-only NR.)
+3. In EVO turn Neural Rendering on as usual. The hook does not turn it on.
+
+**Revert:** delete `version.dll` from the EVO folder. Steam's "verify files"
+does not remove it because the game does not ship a file with that name.
+
+## Use
+
+- **Ctrl+Shift+N** in game cycles NR: centre-only → full (pass-through) → off →
+  centre-only. Use it for an A/B FPS comparison in one session.
+- Change the shortcuts in `evo_dlss.ini` `[centre]`: `Hotkey=` (cycle), plus
+  optional `HotkeyCentre=`, `HotkeyFull=`, `HotkeyOff=` that jump straight to
+  one mode. Write them like `Ctrl+Shift+N`, `Alt+F9`, `F10` or `Ctrl+Num1`.
+  The log's `[config]` line shows what was read; a key it can't read is logged
+  as a WARNING and keeps its default. Old `HotkeyVK=` settings still work.
+- `evo_dlss.ini` is re-read every second. A preset change applies the next time
+  EVO creates DLSS (change the DLSS mode in the video settings, or restart).
+- Log: `<EVO>\evo-dlss\evo_dlss.log` (previous run: `evo_dlss.prev.log`).
+  Check for:
+  - `[module] loaded ...nvngx_dlss.dll` + `DLSS SR NVSDK_NGX_D3D12_CreateFeature: hooked`
+  - `[DLSS SR] create ...` + `create #2 of this batch -> centre screen ... preset L`
+    (`#1`/`#3` -> left/right, preset K)
+  - `[classify] ... wide` (or `frame-gap` / `pointer-cycle` for per-screen NR)
+  - `[stats]` every 5 s: fps, NR calls, copied calls (only while NR runs).
+  - `[sr-stats]` every 5 s: fps from DLSS SR and the presets in use, e.g. `L,K,K`.
+- The main menu is a single screen, the first create of its batch, so it gets
+  `SidePreset`. That doesn't matter in a menu.
+
+## Foveated quality
+
+In AC, CSP's `[FSR] FOVEATED` mode ran DLSS on the centre and a cheaper
+upscaler on the sides. EVO has no such mode, but in-car it runs one DLSS per
+screen, so the hook does the equivalent: the full-quality model (L) and Neural
+Rendering on the centre screen, the cheaper model (K) and the plain image on the
+sides. Merging the three DLSS passes into one would not help. DLSS and NR cost
+scales with pixels, and EVO already draws the scene for all three screens in one
+pass (view instancing).
+
+## Build
+
+Needs Visual Studio Build Tools with the C++ workload (MSVC, ml64, Windows SDK).
+
+```
+build.cmd
+```
