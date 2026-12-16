@@ -42,6 +42,8 @@ is hooked too.
 
 ## Install (EVO closed)
 
+0. Get the zip from [Releases](https://github.com/willzpop/evo-dlss-hook/releases/latest)
+   and unzip it into the EVO folder, which does steps 1 and 2. Or build it yourself:
 1. Copy `build\version.dll` to the EVO folder
    (`...\steamapps\common\Assetto Corsa EVO\version.dll`).
 2. Copy `evo_dlss.ini` to `...\Assetto Corsa EVO\evo-dlss\evo_dlss.ini`.
@@ -108,6 +110,27 @@ Measured at Spa in the pit box at DLAA (L centre, NR centre-only): 31.8 fps
 off, 36.3 fps at 2x2, 38.0 fps at 4x4. But it causes bad ghosting on the
 sides: foliage and fences leave faded copies in the sky, because DLSS
 accumulates the coarse, blocky shading over time. That's why it's off.
+
+### Settings panel
+
+Ctrl+Shift+D (`[panel] Hotkey`) opens a small panel on the centre screen. Up/Down
+pick a row, Left/Right change it: NR mode, low-res NR on/off, its size and
+strength, side coarse shading, and the centre and side DLSS models (those two
+apply after a restart). Every change is saved to `evo_dlss.ini`. The arrow keys
+are kept from the game while the panel is open; it closes after 20 s without a
+key press. Code: `src/panel.h`.
+
+### Low-resolution Neural Rendering (experimental, off by default)
+
+`[lowres] Enable=1` (or Ctrl+Shift+R in game) runs NR on a shrunken copy of the
+centre screen (`Scale=0.5`, as in the supplied ini, = 25% of the pixels; 0.667 =
+44%). The hook draws the centre
+third into a scratch texture at the lower size, lets NR work on that, then adds
+only what NR changed, scaled back up, onto the full-resolution image. So the
+image keeps its sharpness and NR's lighting change is slightly softer. It works
+only with `[centre] Mode=1` in triple-screen view. The second step is recorded
+at the next NR call (the right screen's, which the hook skips), because the
+hook never gets control back after NVIDIA's code. Code: `src/lowres_nr.h`.
 
 ### Neural Rendering before upscaling?
 

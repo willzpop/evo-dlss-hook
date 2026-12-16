@@ -34,6 +34,7 @@
 #include <math.h>
 #include "hotkey_text.h"
 #include "osd.h"
+#include <initializer_list>
 
 // ---------------------------------------------------------------------------
 // Minimal NGX declarations. NVSDK_NGX_Parameter must keep the exact
@@ -128,6 +129,7 @@ static LARGE_INTEGER g_qpf, g_t0;
 // hooked NVIDIA modules
 static void *volatile g_srBase = nullptr;
 static void *volatile g_nrBase = nullptr;
+static volatile SIZE_T g_nrSize = 0;
 static wchar_t g_srPath[MAX_PATH];
 static wchar_t g_nrPath[MAX_PATH];
 static volatile LONG g_srVersionLogged = 0;
@@ -160,10 +162,23 @@ struct Config
     unsigned vrsRate;       // D3D12_SHADING_RATE for the side thirds (0x5 = 2x2)
     int vrsLdr;             // 1 = also passes that write only 8/10-bit targets (final image, UI)
     int vrsHotkeyVK;        // Ctrl+Shift+<key> toggles it live (0 = no hotkey)
+    // [lowres]
+    int lrEnable;           // NR on a shrunken copy of the centre screen
+    double lrScale;         // side length of the copy, 0.5 .. 1.0 of the screen
+    double lrStrength;      // how much of NR's change is applied (1 = all)
+    unsigned lrState;       // D3D12 state EVO's NR image is in around the NR call
+    int lrSetSize;          // 1 = also set DLSSNR.Width/Height to the copy's size
+    double lrMaxWaitMs;     // longest wait for the NR call that follows the centre's
+    HotkeyDef hkLowRes;     // toggles it live
+    HotkeyDef hkPanel;      // opens/closes the in-game settings panel
 };
 static Config g_cfg;
 static volatile LONG g_mode = 1;
 static volatile LONG g_vrsOn = 1;
+static volatile LONG g_lowRes = 0;
+static volatile LONG g_iniDirty = 0; // the settings panel wrote the ini: reload at once
+static void PanelPoll();
+static bool g_lowResKeyWasDown = false;
 static void VrsInstallDevice(ID3D12Device *devIn, const char *where);
 static FILETIME g_iniTime;
 static LARGE_INTEGER g_lastIniCheck;
@@ -396,6 +411,14 @@ static void LoadConfig()
     c.logEvaluates = (int)IniLong(L"centre", L"LogEvaluates", 30);
     c.statsSeconds = IniDouble(L"centre", L"StatsSeconds", 5.0);
 
+    c.lrEnable = (int)IniLong(L"lowres", L"Enable", 0);
+    c.lrScale = IniDouble(L"lowres", L"Scale", 0.667);
+    c.lrStrength = IniDouble(L"lowres", L"Strength", 1.0);
+    c.lrState = IniUInt(L"lowres", L"ImageState", (unsigned)D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    c.lrSetSize = (int)IniLong(L"lowres", L"SetSize", 0);
+    c.lrMaxWaitMs = IniDouble(L"lowres", L"MaxWaitMs", 5.0);
+    c.hkLowRes = IniHotkey(L"lowres", L"Hotkey", L"Ctrl+Shift+R");
+    c.hkPanel = IniHotkey(L"panel", L"Hotkey", L"Ctrl+Shift+D");
     c.vrsEnable = (int)IniLong(L"vrs", L"Enable", 1);
     wchar_t rs[32];
     IniStr(L"vrs", L"SideRate", L"2x2", rs, 32);
@@ -444,13 +467,20 @@ static void LogConfig(const char *why)
     }
     Log("[config] %s: VRS on side screens %s, SideRate %s, hotkey Ctrl+Shift+0x%02X", why, g_cfg.vrsEnable ? "on" : "OFF",
         RateName(g_cfg.vrsRate), g_cfg.vrsHotkeyVK);
+    char lrKey[64];
+    HotkeyName(g_cfg.hkLowRes, lrKey, sizeof(lrKey));
+    char pnKey[64];
+    HotkeyName(g_cfg.hkPanel, pnKey, sizeof(pnKey));
+    Log("[config] %s: settings panel shortcut %s", why, pnKey);
+    Log("[config] %s: low-res NR %s, Scale %.3f, Strength %.2f, ImageState 0x%X, SetSize %d, shortcut %s", why, g_cfg.lrEnable ? "on" : "OFF",
+        g_cfg.lrScale, g_cfg.lrStrength, g_cfg.lrState, g_cfg.lrSetSize, lrKey);
 }
 
 static void ReloadConfigIfChanged()
 {
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
-    if (now.QuadPart - g_lastIniCheck.QuadPart <= g_qpf.QuadPart)
+    if (now.QuadPart - g_lastIniCheck.QuadPart <= g_qpf.QuadPart && !InterlockedExchange(&g_iniDirty, 0))
         return;
     g_lastIniCheck = now;
     WIN32_FILE_ATTRIBUTE_DATA fa;
@@ -460,6 +490,7 @@ static void ReloadConfigIfChanged()
         LoadConfig();
         g_mode = g_cfg.mode;
         g_vrsOn = g_cfg.vrsEnable ? 1 : 0;
+        g_lowRes = g_cfg.lrEnable ? 1 : 0;
         LogConfig("reloaded");
     }
 }
@@ -718,6 +749,7 @@ static void OnLoaded(const wchar_t *full, const wchar_t *name, BYTE *base, SIZE_
             wcsncpy_s(g_nrPath, MAX_PATH, full, _TRUNCATE);
             g_nrVersionLogged = 0;
             g_nrBase = base;
+            g_nrSize = size;
         }
         else
             Log("ERROR: DLSS NR: only %d/4 exports hooked; centre-only NR will not work", ok);
@@ -1008,6 +1040,7 @@ static void ShowOsd(const wchar_t *text)
 static void PollRuntime()
 {
     ReloadConfigIfChanged();
+    PanelPoll();
     if (HotkeyPressed(g_cfg.hkCycle, g_hotWasDown) && ForegroundIsUs())
     {
         int m = g_mode;
@@ -1015,6 +1048,12 @@ static void PollRuntime()
         g_mode = next;
         Log("[hotkey] mode %d -> %d: %s", m, next, ModeName(next));
         ShowOsd(ModeOsdText(next));
+    }
+    if (HotkeyPressed(g_cfg.hkLowRes, g_lowResKeyWasDown) && ForegroundIsUs())
+    {
+        g_lowRes = g_lowRes ? 0 : 1;
+        Log("[hotkey] low-res NR %s", g_lowRes ? "ON" : "OFF");
+        ShowOsd(g_lowRes ? L"NR: low-res" : L"NR: full-res");
     }
     for (int i = 0; i < 3; ++i)
         if (HotkeyPressed(g_cfg.hkMode[i], g_modeKeyWasDown[i]) && ForegroundIsUs() && g_mode != i)
@@ -1545,6 +1584,9 @@ static void RestoreFullSubrects(NVSDK_NGX_Parameter *p, const Call *c)
     g_subTouched = false;
 }
 
+static bool LowResBegin(ID3D12GraphicsCommandList *cmd, NVSDK_NGX_Parameter *p, const Call *c, unsigned sx, unsigned sy, unsigned sw, unsigned sh);
+static void LowResFlush(ID3D12GraphicsCommandList *cmd, const NVSDK_NGX_Parameter *p, double nowMs);
+
 // 0 = forward, 1 = handled (skip NR), -1 = error -> forward
 static int ActInner(ID3D12GraphicsCommandList *cmd, const NVSDK_NGX_Parameter *pc, Call *c)
 {
@@ -1582,10 +1624,20 @@ static int ActInner(ID3D12GraphicsCommandList *cmd, const NVSDK_NGX_Parameter *p
             if (g_subTouched)
                 RestoreFullSubrects(p, c);
         }
+        else
+        {
+            const unsigned W = (unsigned)c->color.d.Width;
+            unsigned x0 = (unsigned)floor(g_cfg.regionStart * W + 0.5), x1 = (unsigned)floor(g_cfg.regionEnd * W + 0.5);
+            if (x1 > W)
+                x1 = W;
+            LowResBegin(cmd, p, c, x0, 0, x1 - x0, c->color.d.Height);
+        }
         return 0;
     default:
         if (g_subTouched)
             RestoreFullSubrects(p, c);
+        if (c->kind == K_CENTRE && c->appSub)
+            LowResBegin(cmd, p, c, c->csx, c->csy, c->csw, c->csh);
         return 0;
     }
 }
@@ -1742,6 +1794,7 @@ extern "C" int NrEvaluatePre(ID3D12GraphicsCommandList *cmd, const NVSDK_NGX_Han
     double dtUs = s_prevMs > 0.0 ? (nowMs - s_prevMs) * 1000.0 : 0.0;
     s_prevMs = nowMs;
     unsigned callNo = ++g_callNo;
+    LowResFlush(cmd, p, nowMs); // finish the previous call's low-res NR first
 
     Call c;
     if (!Classify(p, &c, nowMs))
@@ -2364,6 +2417,9 @@ static void VrsTick(double nowMs)
         g_vrsOn ? "ON" : "off", RateName(g_cfg.vrsRate), sets / dt, wide / dt, app / dt, g_vrsLastW, g_vrsLastH, ldr / dt, unk / dt, rtvs);
 }
 
+#include "lowres_nr.h"
+#include "panel.h"
+
 // ===========================================================================
 // DLSS Super Resolution evaluate: check the per-screen presets, count frames
 // ===========================================================================
@@ -2550,6 +2606,7 @@ extern "C" int SrEvaluatePre(ID3D12GraphicsCommandList *cmd, const NVSDK_NGX_Han
     if (!h || !p)
         return PRE_FORWARD;
     ReloadConfigIfChanged();
+    PanelPoll();
     const double now = NowMs();
     if (g_vrsInstalled == 0 && cmd)
     {
@@ -2663,6 +2720,7 @@ static void Startup()
     LoadConfig();
     g_mode = g_cfg.mode;
     g_vrsOn = g_cfg.vrsEnable ? 1 : 0;
+    g_lowRes = g_cfg.lrEnable ? 1 : 0;
     WIN32_FILE_ATTRIBUTE_DATA fa;
     if (GetFileAttributesExW(g_iniPath, GetFileExInfoStandard, &fa))
         g_iniTime = fa.ftLastWriteTime;

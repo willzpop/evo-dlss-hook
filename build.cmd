@@ -13,6 +13,6 @@ if not exist build mkdir build
 
 ml64 /nologo /c /Fobuild\stubs.obj src\stubs.asm || exit /b 1
 cl /nologo /c /O2 /MT /GS /W4 /wd4100 /std:c++17 /EHsc /DUNICODE /D_UNICODE /Fobuild\hook.obj src\hook.cpp || exit /b 1
-link /nologo /DLL /MACHINE:X64 /OUT:build\version.dll /DEF:src\version.def /PDB:build\version.pdb /DEBUG:FULL /OPT:REF /OPT:ICF ^
+link /nologo /DLL /MACHINE:X64 /OUT:build\version.dll /DEF:src\version.def /PDB:build\version.pdb /PDBALTPATH:%%_PDB%% /DEBUG:FULL /OPT:REF /OPT:ICF ^
      build\hook.obj build\stubs.obj kernel32.lib user32.lib gdi32.lib || exit /b 1
 echo Built %CD%\build\version.dll
